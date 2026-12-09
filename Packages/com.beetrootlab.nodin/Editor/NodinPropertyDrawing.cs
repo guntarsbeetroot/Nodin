@@ -471,8 +471,10 @@ namespace Nodin.Editor
                  GetAttribute<AssetsOnlyAttribute>() != null || GetAttribute<SceneObjectsOnlyAttribute>() != null ||
                  HasReferenceCollectionOptions() || HasCollectionCallbacks ||
                  _tree.EditsDisabled || _tree.HasNestedCustomization(ValueType) ||
-                 !_tree.IsMulti && !Attributes.OfType<PropertyAttribute>()
-                     .Any(attribute => attribute is not TooltipAttribute and not NonReorderableAttribute)))
+                 !Attributes.OfType<PropertyAttribute>()
+                     .Any(attribute => attribute is not TooltipAttribute and not NonReorderableAttribute) &&
+                 (!_tree.IsMulti || NodinCollections.ReferenceElementType(property, this) != null &&
+                     NodinCollections.CanMultiEditArray(this, property))))
             {
                 NodinCollections.Draw(this, property, label);
                 return;
@@ -539,7 +541,7 @@ namespace Nodin.Editor
                 var referenceType = NodinCollections.ReferenceElementType(property, this);
                 using var dropArea = referenceType != null ? new EditorGUILayout.VerticalScope() : null;
                 if (dropArea != null)
-                    NodinCollections.HandleSerializedDrop(dropArea.rect, this, property, referenceType);
+                    NodinCollections.HandleSerializedDrop(dropArea.rect, this, property, referenceType, property.arraySize);
                 EditorGUILayout.PropertyField(property, label, true);
             }
         }

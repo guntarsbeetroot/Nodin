@@ -10,38 +10,46 @@ namespace Nodin.Editor.Tests
 {
     public sealed class ReferenceControlsTests
     {
-        [TestCase(nameof(ReferenceControlsFixture.clips), 1)]
-        [TestCase(nameof(ReferenceControlsFixture.clips), 3)]
-        [TestCase(nameof(ReferenceControlsFixture.clipArray), 3)]
-        public void ReferenceDropAppendsInOrderAndSupportsUndo(string path, int amount)
+        [TestCase(nameof(ReferenceControlsFixture.clips), 0, 1)]
+        [TestCase(nameof(ReferenceControlsFixture.clips), 1, 3)]
+        [TestCase(nameof(ReferenceControlsFixture.clipArray), 1, 3)]
+        [TestCase(nameof(ReferenceControlsFixture.clipArray), 2, 1)]
+        public void ReferenceDropInsertsInOrderAndSupportsUndo(string path, int index, int amount)
         {
             var first = ScriptableObject.CreateInstance<ReferenceControlsFixture>();
             var second = ScriptableObject.CreateInstance<ReferenceControlsFixture>();
-            var clips = Enumerable.Range(0, amount + 2)
-                .Select(index => AudioClip.Create($"Clip {index}", 64, 1, 44100, false)).ToArray();
+            var clips = Enumerable.Range(0, amount + 4)
+                .Select(number => AudioClip.Create($"Clip {number}", 64, 1, 44100, false)).ToArray();
             try
             {
-                first.clips.Add(clips[0]);
-                second.clips.Add(clips[1]);
-                first.clipArray = new[] { clips[0] };
-                second.clipArray = new[] { clips[1] };
+                var firstOriginal = new[] { clips[0], clips[1] };
+                var secondOriginal = new[] { clips[2], clips[3] };
+                first.clips.AddRange(firstOriginal);
+                second.clips.AddRange(secondOriginal);
+                first.clipArray = firstOriginal;
+                second.clipArray = secondOriginal;
                 using var serialized = new SerializedObject(new Object[] { first, second });
                 using var tree = NodinPropertyTree.Create(serialized);
                 var node = tree.GetPropertyAtUnityPath(path);
-                var dropped = clips.Skip(2).ToArray();
+                var dropped = clips.Skip(4).ToArray();
 
                 Undo.IncrementCurrentGroup();
-                NodinCollections.AppendDroppedReferences(node, serialized.FindProperty(path), dropped);
+                NodinCollections.InsertDroppedReferences(node, serialized.FindProperty(path), index, dropped);
 
                 IEnumerable<AudioClip> Read(ReferenceControlsFixture fixture) =>
                     path == nameof(ReferenceControlsFixture.clips) ? fixture.clips : fixture.clipArray;
-                Assert.That(Read(first), Is.EqualTo(dropped.Prepend(clips[0]).ToArray()));
-                Assert.That(Read(second), Is.EqualTo(dropped.Prepend(clips[1]).ToArray()));
+                Assert.That(Read(first), Is.EqualTo(firstOriginal.Take(index).Concat(dropped).Concat(firstOriginal.Skip(index))));
+                Assert.That(Read(second), Is.EqualTo(secondOriginal.Take(index).Concat(dropped).Concat(secondOriginal.Skip(index))));
+                if (path == nameof(ReferenceControlsFixture.clipArray))
+                {
+                    Assert.That(first.InsertedClipIndices, Is.EqualTo(Enumerable.Range(index, amount)));
+                    Assert.That(second.InsertedClipIndices, Is.EqualTo(Enumerable.Range(index, amount)));
+                }
 
                 Undo.FlushUndoRecordObjects();
                 Undo.PerformUndo();
-                Assert.That(Read(first), Is.EqualTo(new[] { clips[0] }));
-                Assert.That(Read(second), Is.EqualTo(new[] { clips[1] }));
+                Assert.That(Read(first), Is.EqualTo(firstOriginal));
+                Assert.That(Read(second), Is.EqualTo(secondOriginal));
             }
             finally
             {
@@ -96,7 +104,12 @@ namespace Nodin.Editor.Tests
     public sealed class ReferenceControlsFixture : ScriptableObject
     {
         public List<AudioClip> clips = new();
+        [OnCollectionChanged(after: nameof(RecordClipArrayEdit))]
         public AudioClip[] clipArray = Array.Empty<AudioClip>();
+        public readonly List<int> InsertedClipIndices = new();
+
+        private void RecordClipArrayEdit(CollectionChangeInfo change, AudioClip[] collection) =>
+            InsertedClipIndices.Add(change.Index);
 
         [SerializeReference]
         public IReference reference;

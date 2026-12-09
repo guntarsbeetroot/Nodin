@@ -789,7 +789,7 @@ namespace Nodin.Editor
             NotifyChanged(before);
         }
 
-        private void EditReferenceTargets(Action<Object, SerializedProperty> edit, CollectionChangeInfo? change = null)
+        internal void EditReferenceTargets(Action<Object, SerializedProperty> edit, CollectionChangeInfo? change = null)
         {
             if (!_tree.ShouldApply || _tree.EditsDisabled)
                 return;

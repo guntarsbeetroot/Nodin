@@ -49,11 +49,12 @@ namespace Nodin.Editor
             var page = Mathf.Clamp(node.Tree.State(pageKey, 0), 0, pageTotal - 1);
             var referenceType = ReferenceElementType(property, node);
             using var dropArea = referenceType != null ? new EditorGUILayout.VerticalScope() : null;
-            if (dropArea != null)
-                HandleSerializedDrop(dropArea.rect, node, property, referenceType, list, dropdown);
-
+            float rowTop;
             using (var header = new EditorGUILayout.HorizontalScope(EditorStyles.toolbar, GUILayout.Height(22)))
             {
+                rowTop = header.rect.yMax;
+                if (dropArea != null)
+                    HandleSerializedDrop(header.rect, node, property, referenceType, count, list, dropdown);
                 var content = EditorGUI.BeginProperty(header.rect, label, property);
                 try
                 {
@@ -141,6 +142,8 @@ namespace Nodin.Editor
 
             if (indices.Length == 0)
             {
+                if (dropArea != null)
+                    HandleSerializedDrop(dropArea.rect, node, property, referenceType, count, list, dropdown);
                 EditorGUILayout.LabelField(query.Length == 0 ? "No items" : "No matching items", EditorStyles.miniLabel);
                 return;
             }
@@ -161,7 +164,12 @@ namespace Nodin.Editor
 
             if (table != null && rows.Any(row => row.Node.Children.Count > 0))
             {
-                DrawTable(node, property, rows, reorder, removable, filtered, paging, table, list);
+                Action<Rect, int> dropOnRow = dropArea != null && dropArea.rect.Contains(Event.current.mousePosition)
+                    ? (rect, index) => HandleSerializedDrop(rect, node, property, referenceType, index, list, dropdown)
+                    : null;
+                DrawTable(node, property, rows, reorder, removable, filtered, paging, table, list, dropOnRow);
+                if (dropOnRow != null)
+                    dropOnRow(dropArea.rect, indices[^1] + 1);
                 return;
             }
 
@@ -172,8 +180,13 @@ namespace Nodin.Editor
                 var hasFoldout = !useDropdown &&
                     element is { propertyType: SerializedPropertyType.Generic } &&
                     (element.hasVisibleChildren || row.Node.Children.Count > 0);
-                using (new EditorGUILayout.HorizontalScope(EditorStyles.helpBox, GUILayout.MinHeight(23)))
+                using (var rowScope = new EditorGUILayout.HorizontalScope(EditorStyles.helpBox, GUILayout.MinHeight(23)))
                 {
+                    if (dropArea != null)
+                    {
+                        var target = DropRowRect(dropArea.rect, rowScope.rect, ref rowTop);
+                        HandleSerializedDrop(target, node, property, referenceType, row.Index, list, dropdown);
+                    }
                     if (!hasFoldout)
                         RowHandle(node, property, row.Index, reorder, filtered);
                     var elementLabel = ElementLabel(row.Node, list, row.Index);
@@ -195,6 +208,19 @@ namespace Nodin.Editor
                         RemoveButton(node, property, row.Index, list?.CustomRemoveIndexFunction);
                 }
             }
+            if (dropArea != null)
+            {
+                var trailing = dropArea.rect;
+                trailing.yMin = rowTop;
+                HandleSerializedDrop(trailing, node, property, referenceType, indices[^1] + 1, list, dropdown);
+            }
+        }
+
+        private static Rect DropRowRect(Rect area, Rect row, ref float top)
+        {
+            var target = Rect.MinMaxRect(area.xMin, top, area.xMax, row.yMax);
+            top = row.yMax;
+            return target;
         }
 
         internal static Type ReferenceElementType(SerializedProperty property, NodinPropertyNode node)
@@ -206,7 +232,7 @@ namespace Nodin.Editor
         }
 
         internal static void HandleSerializedDrop(Rect area, NodinPropertyNode node, SerializedProperty property,
-            Type elementType, ListDrawerSettingsAttribute list = null, ValueDropdownAttribute dropdown = null)
+            Type elementType, int index, ListDrawerSettingsAttribute list = null, ValueDropdownAttribute dropdown = null)
         {
             if (!IsReferenceDrop(area, node, list) || !CanMultiEditArray(node, property))
                 return;
@@ -216,7 +242,8 @@ namespace Nodin.Editor
                 return;
             if (AcceptReferenceDrop())
             {
-                AppendDroppedReferences(node, property, values);
+                InsertDroppedReferences(node, property, index, values);
+                GUI.changed = true;
                 GUIUtility.ExitGUI();
             }
         }
@@ -266,23 +293,52 @@ namespace Nodin.Editor
                 ? gameObject.GetComponent(elementType) : null;
         }
 
-        internal static void AppendDroppedReferences(NodinPropertyNode node, SerializedProperty property, Object[] values)
+        internal static void InsertDroppedReferences(NodinPropertyNode node, SerializedProperty property, int index, Object[] values)
         {
-            if (node.HasCollectionCallbacks)
+            void Edit(int position, Action<SerializedProperty> insert)
             {
-                foreach (var value in values)
-                    EditArray(node, property, new CollectionChangeInfo(CollectionChangeType.Add, property.arraySize),
-                        array => array.GetArrayElementAtIndex(array.arraySize++).objectReferenceValue = value);
+                var change = new CollectionChangeInfo(CollectionChangeType.Add, position);
+                if (node.Tree.IsMulti)
+                    // A shared SerializedProperty insertion copies the first target's existing entries.
+                    node.EditReferenceTargets((_, array) => insert(array), change);
+                else
+                    EditArray(node, property, change, insert);
+            }
+
+            if (!node.HasCollectionCallbacks)
+            {
+                Edit(index, array =>
+                {
+                    for (var offset = 0; offset < values.Length; offset++)
+                        InsertReference(array, index + offset, values[offset]);
+                });
                 return;
             }
 
-            EditArray(node, property, new CollectionChangeInfo(CollectionChangeType.Add, property.arraySize), array =>
+            Undo.IncrementCurrentGroup();
+            var group = Undo.GetCurrentGroup();
+            try
             {
-                var start = array.arraySize;
-                array.arraySize += values.Length;
-                for (var index = 0; index < values.Length; index++)
-                    array.GetArrayElementAtIndex(start + index).objectReferenceValue = values[index];
-            });
+                for (var offset = 0; offset < values.Length; offset++)
+                {
+                    var position = Math.Min(index + offset, property.arraySize);
+                    var value = values[offset];
+                    Edit(position, array => InsertReference(array, Math.Min(position, array.arraySize), value));
+                }
+            }
+            finally
+            {
+                Undo.CollapseUndoOperations(group);
+            }
+        }
+
+        private static void InsertReference(SerializedProperty array, int index, Object value)
+        {
+            if (index == array.arraySize)
+                array.arraySize++;
+            else
+                array.InsertArrayElementAtIndex(index);
+            array.GetArrayElementAtIndex(index).objectReferenceValue = value;
         }
 
         private static void AppendConfiguredElement(NodinPropertyNode node, SerializedProperty array, string factory)
@@ -364,7 +420,8 @@ namespace Nodin.Editor
         }
 
         private static void DrawTable(NodinPropertyNode collection, SerializedProperty property, CollectionRow[] rows,
-            bool reorder, bool removable, bool filtered, bool paging, TableListAttribute table, ListDrawerSettingsAttribute list)
+            bool reorder, bool removable, bool filtered, bool paging, TableListAttribute table, ListDrawerSettingsAttribute list,
+            Action<Rect, int> dropOnRow)
         {
             var columns = rows.SelectMany(row => row.Node.Children)
                 .Where(child => child.IsVisible() && child.GetAttribute<HideInTablesAttribute>() == null).GroupBy(ColumnKey).Select(group => group.First())
@@ -421,8 +478,9 @@ namespace Nodin.Editor
             {
                 DrawListHook(collection, list?.OnBeginListElementGUI, row.Index);
                 var cells = row.Node.Children.ToDictionary(ColumnKey);
-                using (new EditorGUILayout.HorizontalScope())
+                using (var rowScope = new EditorGUILayout.HorizontalScope())
                 {
+                    dropOnRow?.Invoke(rowScope.rect, row.Index);
                     if (reorder)
                     {
                         RowHandle(collection, property, row.Index, reorder, filtered, TableHandleWidth);
@@ -579,7 +637,7 @@ namespace Nodin.Editor
             return serialized.FindProperty(path)?.contentHash;
         }
 
-        private static bool CanMultiEditArray(NodinPropertyNode node, SerializedProperty property)
+        internal static bool CanMultiEditArray(NodinPropertyNode node, SerializedProperty property)
         {
             if (!node.Tree.IsMulti)
                 return true;
@@ -893,30 +951,29 @@ namespace Nodin.Editor
             var droppable = list is { IsFixedSize: false, IsReadOnly: false } && !node.Tree.IsMulti &&
                 typeof(Object).IsAssignableFrom(elementType);
             using var dropArea = droppable ? new EditorGUILayout.VerticalScope() : null;
-            if (dropArea != null && IsReferenceDrop(dropArea.rect, node, options))
-            {
-                var values = DroppedReferences(node, elementType, node.GetAttribute<ValueDropdownAttribute>(), reflected: list);
-                if (values.Length > 0 && AcceptReferenceDrop())
-                {
-                    foreach (var reference in values)
-                        node.EditReflectedCollection(new CollectionChangeInfo(CollectionChangeType.Add, list.Count),
-                            collection => ((IList)collection).Add(reference));
-                    GUIUtility.ExitGUI();
-                }
-            }
             var expanded = options?.ShowFoldout == false || (node.ExpandedByState ??
                 node.Tree.State(key, options?.InitialExpansion ?? false));
             var heading = options?.ShowItemCount == false ? label.text : $"{label.text} ({items.Length})";
-            if (options?.ShowFoldout == false)
-                EditorGUILayout.LabelField(heading);
-            else
-                node.Tree.SetState(key, EditorGUILayout.Foldout(expanded, heading, true));
+            var searchable = node.GetAttribute<SearchableAttribute>();
+            var query = "";
+            float rowTop;
+            using (var header = droppable ? new EditorGUILayout.VerticalScope() : null)
+            {
+                rowTop = header?.rect.yMax ?? 0;
+                if (header != null)
+                    HandleReflectedDrop(header.rect, node, list, elementType, items.Length, options);
+                if (options?.ShowFoldout == false)
+                    EditorGUILayout.LabelField(heading);
+                else
+                    node.Tree.SetState(key, EditorGUILayout.Foldout(expanded, heading, true));
+                if (expanded && searchable != null)
+                    query = Query(node);
+            }
             if (!expanded)
                 return true;
 
-            var searchable = node.GetAttribute<SearchableAttribute>();
-            var query = searchable == null ? "" : Query(node);
             using var indent = new EditorGUI.IndentLevelScope();
+            var trailingIndex = items.Length;
             for (var i = 0; i < items.Length; i++)
             {
                 var item = items[i];
@@ -927,6 +984,13 @@ namespace Nodin.Editor
                     continue;
 
                 var index = i;
+                using var row = droppable ? new EditorGUILayout.VerticalScope() : null;
+                if (row != null)
+                {
+                    var target = DropRowRect(dropArea.rect, row.rect, ref rowTop);
+                    HandleReflectedDrop(target, node, list, elementType, index, options);
+                    trailingIndex = index + 1;
+                }
                 Action<object, object> assign = null;
                 if (list is { IsReadOnly: false })
                     assign = (owner, edited) => ((IList)owner)[index] = edited;
@@ -948,7 +1012,34 @@ namespace Nodin.Editor
                 child.Draw(new GUIContent(labelText));
                 DrawListHook(node, options?.OnEndListElementGUI, index);
             }
+            if (dropArea != null)
+            {
+                var trailing = dropArea.rect;
+                trailing.yMin = rowTop;
+                HandleReflectedDrop(trailing, node, list, elementType, trailingIndex, options);
+            }
             return true;
+        }
+
+        private static void HandleReflectedDrop(Rect area, NodinPropertyNode node, IList list, Type elementType,
+            int index, ListDrawerSettingsAttribute options)
+        {
+            if (!IsReferenceDrop(area, node, options))
+                return;
+            var values = DroppedReferences(node, elementType, node.GetAttribute<ValueDropdownAttribute>(), reflected: list);
+            if (values.Length == 0 || !AcceptReferenceDrop())
+                return;
+            for (var offset = 0; offset < values.Length; offset++)
+            {
+                var position = Math.Min(index + offset, list.Count);
+                var value = values[offset];
+                node.EditReflectedCollection(new CollectionChangeInfo(CollectionChangeType.Add, position), collection =>
+                {
+                    var current = (IList)collection;
+                    current.Insert(Math.Min(position, current.Count), value);
+                });
+            }
+            GUIUtility.ExitGUI();
         }
 
         private static Type SequenceType(Type type)

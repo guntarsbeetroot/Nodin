@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.1.3]
+
+### Changed
+
+- Dropping assets or scene objects onto an Inspector list row inserts them at that row's index and shifts existing items down.
+
 ## [1.1.2]
 
 ### Fixed
