@@ -10,6 +10,8 @@ namespace Nodin.Editor
     {
         private static GUIStyle _tabLabel;
         private static GUIStyle _foldoutPanel;
+        private static readonly GUIStyle HorizontalRowStyle = new() { fixedWidth = 1 };
+        private static readonly GUIStyle HorizontalCellStyle = new();
 
         private sealed class Group
         {
@@ -214,36 +216,19 @@ namespace Nodin.Editor
                 return;
             }
 
-            if (group.Options.Any(option => option is HorizontalGroupAttribute or ButtonGroupAttribute))
+            if (group.Options.Any(option => option is HorizontalGroupAttribute))
             {
-                using (new EditorGUILayout.HorizontalScope())
+                DrawHorizontalGroup(parent, group, rows);
+                return;
+            }
+
+            if (group.Options.Any(option => option is ButtonGroupAttribute))
+            {
+                using var line = new EditorGUILayout.HorizontalScope();
+                foreach (var row in rows)
                 {
-                    foreach (var row in rows)
-                    {
-                        var option = row.Node?.GetAttribute<HorizontalGroupAttribute>() ??
-                                     row.Group?.Options.OfType<HorizontalGroupAttribute>().FirstOrDefault();
-                        var view = Mathf.Max(0, EditorGUIUtility.currentViewWidth - 40);
-                        var marginLeft = HorizontalDistance(option?.MarginLeft ?? 0, view);
-                        var marginRight = HorizontalDistance(option?.MarginRight ?? 0, view);
-                        if (row != rows[0])
-                            GUILayout.Space(Mathf.Max(0, group.Options.OfType<HorizontalGroupAttribute>().Max(item => (float?)item.Gap) ?? 0));
-                        if (marginLeft > 0)
-                            GUILayout.Space(marginLeft);
-                        var width = row.Width is > 0 and <= 1
-                            ? Mathf.Max(24, (EditorGUIUtility.currentViewWidth - 40) * row.Width)
-                            : row.Width;
-                        var sizing = width > 0 ? GUILayout.Width(width) : GUILayout.ExpandWidth(true);
-                        using (new EditorGUILayout.VerticalScope(sizing))
-                        {
-                            var oldWidth = EditorGUIUtility.labelWidth;
-                            if (width > 0)
-                                EditorGUIUtility.labelWidth = Mathf.Min(oldWidth, width * .45f);
-                            try { DrawRow(parent, row); }
-                            finally { EditorGUIUtility.labelWidth = oldWidth; }
-                        }
-                        if (marginRight > 0)
-                            GUILayout.Space(marginRight);
-                    }
+                    using var cell = new EditorGUILayout.VerticalScope(GUILayout.ExpandWidth(true));
+                    DrawRow(parent, row);
                 }
                 return;
             }
@@ -252,8 +237,78 @@ namespace Nodin.Editor
                 DrawRow(parent, row);
         }
 
+        private static void DrawHorizontalGroup(NodinPropertyNode parent, Group group, Row[] rows)
+        {
+            // Measure the parent separately so the row's previous columns cannot widen it.
+            var measured = GUILayoutUtility.GetRect(0, 0, GUILayout.ExpandWidth(true));
+            var widthKey = group.Path + ":horizontal-width";
+            var available = parent.Tree.State(widthKey, Mathf.Max(1, EditorGUIUtility.currentViewWidth - 40));
+            if (Event.current.type == EventType.Repaint && measured.width > 0 &&
+                Mathf.Abs(measured.width - available) > 0.5f)
+            {
+                parent.Tree.SetState(widthKey, measured.width);
+                UnityEditorInternal.InternalEditorUtility.RepaintAllViews();
+            }
+
+            // The row contributes its normal height. The measured width controls its columns.
+            using var line = new EditorGUILayout.HorizontalScope(HorizontalRowStyle);
+            var gap = group.Options.OfType<HorizontalGroupAttribute>().Max(item => item.Gap);
+            if (gap <= 0)
+                gap = 4;
+            var margins = rows.Select(row =>
+            {
+                var option = row.Node?.GetAttribute<HorizontalGroupAttribute>() ??
+                             row.Group?.Options.OfType<HorizontalGroupAttribute>().FirstOrDefault();
+                return (Left: HorizontalDistance(option?.MarginLeft ?? 0, available),
+                        Right: HorizontalDistance(option?.MarginRight ?? 0, available));
+            }).ToArray();
+            var spacing = gap * (rows.Length - 1) + margins.Sum(margin => margin.Left + margin.Right);
+            var spacingScale = spacing > 0 ? Mathf.Min(1, Mathf.Max(0, available - rows.Length) / spacing) : 1;
+            var widths = HorizontalWidths(rows.Select(row => row.Width).ToArray(), available - spacing * spacingScale);
+            for (var i = 0; i < rows.Length; i++)
+            {
+                var before = margins[i].Left + (i == 0 ? 0 : gap);
+                if (before > 0)
+                    GUILayout.Space(before * spacingScale);
+
+                using (new EditorGUILayout.VerticalScope(HorizontalCellStyle, GUILayout.Width(widths[i])))
+                {
+                    // The surrounding foldout indents the whole row. Apply that indent once.
+                    using var indent = new EditorGUI.IndentLevelScope(i == 0 ? 0 : -EditorGUI.indentLevel);
+                    var oldLabelWidth = EditorGUIUtility.labelWidth;
+                    var oldFieldWidth = EditorGUIUtility.fieldWidth;
+                    var label = rows[i].Node?.InspectorLabel;
+                    var labelWidth = label == null ? oldLabelWidth :
+                        EditorStyles.label.CalcSize(label).x + EditorGUI.IndentedRect(Rect.zero).x + 4;
+                    EditorGUIUtility.labelWidth = Mathf.Min(oldLabelWidth, Mathf.Min(labelWidth, widths[i] * 0.6f));
+                    EditorGUIUtility.fieldWidth = Mathf.Min(oldFieldWidth, widths[i] * 0.3f);
+                    try { DrawRow(parent, rows[i]); }
+                    finally
+                    {
+                        EditorGUIUtility.labelWidth = oldLabelWidth;
+                        EditorGUIUtility.fieldWidth = oldFieldWidth;
+                    }
+                }
+
+                if (margins[i].Right > 0)
+                    GUILayout.Space(margins[i].Right * spacingScale);
+            }
+        }
+
+        internal static float[] HorizontalWidths(float[] requested, float available)
+        {
+            var widths = requested.Select(width => HorizontalDistance(width, available)).ToArray();
+            var flexibleCount = widths.Count(width => width == 0);
+            var flexibleMinimum = Mathf.Min(64, available / widths.Length);
+            var fixedTotal = widths.Sum();
+            var fixedBudget = available - flexibleCount * flexibleMinimum;
+            var fixedScale = fixedTotal > fixedBudget ? fixedBudget / fixedTotal : 1;
+            var flexibleWidth = flexibleCount > 0 ? (available - fixedTotal * fixedScale) / flexibleCount : 0;
+            return widths.Select(width => width > 0 ? width * fixedScale : flexibleWidth).ToArray();
+        }
+
         private static float HorizontalDistance(float value, float available) =>
-            value is > 0 and <= 1 ? value * available : value;
+            value is > 0 and <= 1 ? value * available : Mathf.Max(0, value);
 
         private static void DrawTabGroup(NodinPropertyNode parent, Group group, Row[] rows)
         {

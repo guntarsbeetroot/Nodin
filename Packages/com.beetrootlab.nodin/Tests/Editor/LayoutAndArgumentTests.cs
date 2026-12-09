@@ -19,6 +19,26 @@ namespace Nodin.Editor.Tests
         }
 
         [Test]
+        public void HorizontalColumnsUseTheWidthOfTheirNestedRow()
+        {
+            var cue = NodinInspectorLayout.HorizontalWidths(new[] { 0.5f, 0f, 0f }, 344);
+            var layer = NodinInspectorLayout.HorizontalWidths(new[] { 0.65f, 0f }, 300);
+
+            Assert.That(cue, Is.EqualTo(new[] { 172f, 86f, 86f }).Within(0.001));
+            Assert.That(layer, Is.EqualTo(new[] { 195f, 105f }).Within(0.001));
+        }
+
+        [Test]
+        public void OvercommittedHorizontalColumnsLeaveSpaceForFlexibleFields()
+        {
+            var widths = NodinInspectorLayout.HorizontalWidths(new[] { 200f, 0.5f, 0f }, 180);
+
+            Assert.That(widths.Sum(), Is.EqualTo(180).Within(0.001));
+            Assert.That(widths, Has.All.GreaterThan(0));
+            Assert.That(widths[2], Is.EqualTo(60).Within(0.001));
+        }
+
+        [Test]
         public void TableColumnsDistributeSpaceAfterFixedColumns()
         {
             var widths = NodinCollections.TableWidths(new int?[] { 160, null, null }, 540);

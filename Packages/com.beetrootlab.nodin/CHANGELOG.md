@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.1.1]
+
+### Fixed
+
+- Horizontal groups inside nested lists fit the available Inspector width, keeping fields and list controls visible.
+
 ## [1.1.0]
 
 ### Added
