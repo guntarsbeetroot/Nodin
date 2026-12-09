@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.1.2]
+
+### Fixed
+
+- Dropping one or more compatible assets or scene objects onto an Inspector list or array appends them without overwriting existing entries.
+
 ## [1.1.1]
 
 ### Fixed

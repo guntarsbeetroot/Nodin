@@ -47,6 +47,10 @@ namespace Nodin.Editor
             var pageKey = node.Path + ":page";
             var pageTotal = paging ? Math.Max(1, (indices.Length + pageSize - 1) / pageSize) : 1;
             var page = Mathf.Clamp(node.Tree.State(pageKey, 0), 0, pageTotal - 1);
+            var referenceType = ReferenceElementType(property, node);
+            using var dropArea = referenceType != null ? new EditorGUILayout.VerticalScope() : null;
+            if (dropArea != null)
+                HandleSerializedDrop(dropArea.rect, node, property, referenceType, list, dropdown);
 
             using (var header = new EditorGUILayout.HorizontalScope(EditorStyles.toolbar, GUILayout.Height(22)))
             {
@@ -191,6 +195,94 @@ namespace Nodin.Editor
                         RemoveButton(node, property, row.Index, list?.CustomRemoveIndexFunction);
                 }
             }
+        }
+
+        internal static Type ReferenceElementType(SerializedProperty property, NodinPropertyNode node)
+        {
+            if (!property.isArray || property.isFixedBuffer)
+                return null;
+            var type = NodinMemberPath.ElementType(node.ValueType);
+            return typeof(Object).IsAssignableFrom(type) ? type : null;
+        }
+
+        internal static void HandleSerializedDrop(Rect area, NodinPropertyNode node, SerializedProperty property,
+            Type elementType, ListDrawerSettingsAttribute list = null, ValueDropdownAttribute dropdown = null)
+        {
+            if (!IsReferenceDrop(area, node, list) || !CanMultiEditArray(node, property))
+                return;
+            var values = DroppedReferences(node, elementType, dropdown, property);
+            if (values.Length == 0 || node.Tree.IsMulti &&
+                values.Length > property.serializedObject.maxArraySizeForMultiEditing - property.arraySize)
+                return;
+            if (AcceptReferenceDrop())
+            {
+                AppendDroppedReferences(node, property, values);
+                GUIUtility.ExitGUI();
+            }
+        }
+
+        private static bool AcceptReferenceDrop()
+        {
+            var input = Event.current;
+            var perform = input.type == EventType.DragPerform;
+            DragAndDrop.visualMode = DragAndDropVisualMode.Copy;
+            if (perform)
+                DragAndDrop.AcceptDrag();
+            input.Use();
+            return perform;
+        }
+
+        private static bool IsReferenceDrop(Rect area, NodinPropertyNode node, ListDrawerSettingsAttribute list)
+        {
+            var input = Event.current;
+            return input.type is EventType.DragUpdated or EventType.DragPerform && area.Contains(input.mousePosition) &&
+                GUI.enabled && !node.Tree.EditsDisabled && node.Tree.ShouldApply && list?.HideAddButton != true &&
+                list?.CustomAddFunction == null && DragAndDrop.GetGenericData(DragKey) == null;
+        }
+
+        private static Object[] DroppedReferences(NodinPropertyNode node, Type elementType,
+            ValueDropdownAttribute dropdown, SerializedProperty property = null, IList reflected = null)
+        {
+            var dragged = DragAndDrop.objectReferences;
+            if (dragged.Length == 0)
+                return Array.Empty<Object>();
+            var choices = dropdown == null ? null : Choices(node, dropdown).Select(item => item.value).ToArray();
+            var unique = node.HasUniqueAssetReferences || dropdown?.IsUniqueList == true ||
+                dropdown?.ExcludeExistingValuesInList == true;
+            var existing = unique ? new HashSet<Object>(property != null
+                ? node.Tree.Targets.SelectMany(node.ReadReferenceArray)
+                : reflected.OfType<Object>()) : null;
+            return dragged.Select(value => CoerceReference(value, elementType))
+                .Where(value => value != null && node.IsAllowedReference(value, elementType) &&
+                    (choices == null || choices.Any(choice => NodinExpression.Equal(choice, value))) &&
+                    (existing == null || existing.Add(value))).ToArray();
+        }
+
+        private static Object CoerceReference(Object value, Type elementType)
+        {
+            if (elementType.IsInstanceOfType(value))
+                return value;
+            return value is GameObject gameObject && typeof(Component).IsAssignableFrom(elementType)
+                ? gameObject.GetComponent(elementType) : null;
+        }
+
+        internal static void AppendDroppedReferences(NodinPropertyNode node, SerializedProperty property, Object[] values)
+        {
+            if (node.HasCollectionCallbacks)
+            {
+                foreach (var value in values)
+                    EditArray(node, property, new CollectionChangeInfo(CollectionChangeType.Add, property.arraySize),
+                        array => array.GetArrayElementAtIndex(array.arraySize++).objectReferenceValue = value);
+                return;
+            }
+
+            EditArray(node, property, new CollectionChangeInfo(CollectionChangeType.Add, property.arraySize), array =>
+            {
+                var start = array.arraySize;
+                array.arraySize += values.Length;
+                for (var index = 0; index < values.Length; index++)
+                    array.GetArrayElementAtIndex(start + index).objectReferenceValue = values[index];
+            });
         }
 
         private static void AppendConfiguredElement(NodinPropertyNode node, SerializedProperty array, string factory)
@@ -798,6 +890,20 @@ namespace Nodin.Editor
             var items = entries.Cast<object>().ToArray();
             var key = node.Path + ":runtime-list";
             var options = node.GetAttribute<ListDrawerSettingsAttribute>();
+            var droppable = list is { IsFixedSize: false, IsReadOnly: false } && !node.Tree.IsMulti &&
+                typeof(Object).IsAssignableFrom(elementType);
+            using var dropArea = droppable ? new EditorGUILayout.VerticalScope() : null;
+            if (dropArea != null && IsReferenceDrop(dropArea.rect, node, options))
+            {
+                var values = DroppedReferences(node, elementType, node.GetAttribute<ValueDropdownAttribute>(), reflected: list);
+                if (values.Length > 0 && AcceptReferenceDrop())
+                {
+                    foreach (var reference in values)
+                        node.EditReflectedCollection(new CollectionChangeInfo(CollectionChangeType.Add, list.Count),
+                            collection => ((IList)collection).Add(reference));
+                    GUIUtility.ExitGUI();
+                }
+            }
             var expanded = options?.ShowFoldout == false || (node.ExpandedByState ??
                 node.Tree.State(key, options?.InitialExpansion ?? false));
             var heading = options?.ShowItemCount == false ? label.text : $"{label.text} ({items.Length})";

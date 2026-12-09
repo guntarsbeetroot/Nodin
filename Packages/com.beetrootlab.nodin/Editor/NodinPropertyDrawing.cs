@@ -535,7 +535,13 @@ namespace Nodin.Editor
             }
 
             using (new EditorGUI.DisabledScope(_tree.EditsDisabled))
+            {
+                var referenceType = NodinCollections.ReferenceElementType(property, this);
+                using var dropArea = referenceType != null ? new EditorGUILayout.VerticalScope() : null;
+                if (dropArea != null)
+                    NodinCollections.HandleSerializedDrop(dropArea.rect, this, property, referenceType);
                 EditorGUILayout.PropertyField(property, label, true);
+            }
         }
 
         private void DrawReflected(GUIContent label)

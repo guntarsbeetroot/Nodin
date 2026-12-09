@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Runtime.Serialization;
 using UnityEditor;
 using UnityEditor.IMGUI.Controls;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using Object = UnityEngine.Object;
 
@@ -108,7 +109,9 @@ namespace Nodin.Editor
         private object ReferenceOwner(Object target) => ReferenceElementOffset is var element && element >= 0
             ? NodinMemberPath.For(Path[..element]).Member(target).owner ?? target : OwnerOf(target);
 
-        private bool IsAllowedReference(Object value)
+        private bool IsAllowedReference(Object value) => IsAllowedReference(value, ReferenceObjectType);
+
+        internal bool IsAllowedReference(Object value, Type referenceType)
         {
             if (value == null)
                 return true;
@@ -118,10 +121,15 @@ namespace Nodin.Editor
                 persistent && GetAttribute<SceneObjectsOnlyAttribute>() != null)
                 return false;
 
+            var transform = ReferenceTransform(value);
+            if (!persistent && transform != null && EditorSceneManager.preventCrossSceneReferences &&
+                _tree.Targets.Any(target => ReferenceTransform(target) is { } owner &&
+                    owner.gameObject.scene != transform.gameObject.scene))
+                return false;
+
             if (GetAttribute<ChildGameObjectsOnlyAttribute>() is { } child &&
-                (ReferenceObjectType == typeof(GameObject) || typeof(Component).IsAssignableFrom(ReferenceObjectType)))
+                (referenceType == typeof(GameObject) || typeof(Component).IsAssignableFrom(referenceType)))
             {
-                var transform = ReferenceTransform(value);
                 if (transform == null || !_tree.Targets.All(target =>
                         ReferenceTransform(target) is { } root && transform.IsChildOf(root) &&
                         (child.IncludeSelf || transform != root)))
@@ -138,12 +146,14 @@ namespace Nodin.Editor
                 AssetDatabase.FindAssets(selector.Filter).Contains(AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(value)));
         }
 
+        internal bool HasUniqueAssetReferences => GetAttribute<AssetListAttribute>() != null ||
+            GetAttribute<AssetSelectorAttribute>()?.IsUniqueList == true;
+
         private HashSet<Object> OtherAssetReferences()
         {
             var values = new HashSet<Object>();
             var element = ReferenceElementOffset;
-            if (element < 0 || (GetAttribute<AssetListAttribute>() == null &&
-                    GetAttribute<AssetSelectorAttribute>()?.IsUniqueList != true))
+            if (element < 0 || !HasUniqueAssetReferences)
                 return values;
             var arrayPath = Path[..element];
             var start = element + ArrayElementMarker.Length;
@@ -388,7 +398,7 @@ namespace Nodin.Editor
             }, new CollectionChangeInfo(CollectionChangeType.Add));
         }
 
-        private Object[] ReadReferenceArray(Object target)
+        internal Object[] ReadReferenceArray(Object target)
         {
             using var serialization = new SerializedObject(target);
             return ReadReferenceArray(serialization.FindProperty(Path));
